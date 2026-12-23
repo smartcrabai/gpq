@@ -261,7 +261,7 @@ Uninstalling also removes the stored Worker Credential. Service wrappers do not 
 
 The schemas are under [`proto/gpq/v1`](proto/gpq/v1). Native Connect RPCs use typed image/video request messages; `Submit` requires an idempotency key in request metadata. Use `CatalogService.ListModels` to find an advertised content hash and `SetModelAlias` to assign a Tenant-facing model alias.
 
-[`examples/native-image-video`](examples/native-image-video/main.ts) is a Node.js 22.18+ client that generates a Qwen image, edits it through an uploaded input Artifact, then submits an H3 video generation using the image as first and last frames. It uses only the typed native API:
+[`examples/native-image-video`](examples/native-image-video/main.ts) is a Bun 1.5+ client that generates a Qwen image, edits it through an uploaded input Artifact, then submits an H3 video generation using the image as first and last frames. It uses only the typed native API:
 
 ```sh
 cd examples/native-image-video
@@ -269,12 +269,12 @@ GPQ_BASE_URL='https://gpq.example.com' \
 GPQ_MASTER_KEY='<tenant-master-key>' \
 GPQ_QWEN_IMAGE_ALIAS='qwen-image' \
 GPQ_H3_VIDEO_ALIAS='h3-video' \
-  node main.ts 'A red panda astronaut' --size 512x512 --frames 39 \
+  bun main.ts 'A red panda astronaut' --size 512x512 --frames 39 \
     --edit-prompt 'Add a glass helmet' --video-prompt 'The astronaut waves' \
     --seed 7 --out-dir ./out
 ```
 
-The example uploads image bytes to Remote-local PostgreSQL storage when S3 is absent. Public generation does not invoke a Python, Node.js, or ffmpeg inference helper; Node.js is needed only to run this example client.
+The example uploads image bytes to Remote-local PostgreSQL storage when S3 is absent. Public generation does not invoke a Python, Node.js, or ffmpeg inference helper; Bun is needed only to run this example client.
 
 ## Container image
 

@@ -1,12 +1,12 @@
 // Generates a Qwen image, edits it through an authenticated input Artifact,
 // then asks H3 to animate the generated first/last frames into a WebM.
 //
-// Node.js 22.18 or newer:
+// Bun 1.5 or newer:
 //   GPQ_BASE_URL=https://gpq.example.com \
 //   GPQ_MASTER_KEY=<tenant-master-key> \
 //   GPQ_QWEN_IMAGE_ALIAS=qwen-image \
 //   GPQ_H3_VIDEO_ALIAS=h3-video \
-//     node main.ts "a red panda astronaut" --size 512x512 --frames 39 \
+//     bun main.ts "a red panda astronaut" --size 512x512 --frames 39 \
 //       --edit-prompt "Add a glass helmet" --video-prompt "The astronaut waves" \
 //       --seed 7 --out-dir ./out
 //

@@ -22,8 +22,21 @@ pub mod registry;
 pub mod scheduler;
 pub mod session;
 pub mod state;
-pub mod telemetry;
 pub mod tenant_console;
 pub mod transfer;
 
 pub use cli::run_cli;
+
+/// The type name of the root cause, for telemetry. The message is never used
+/// because it can quote SQL values or connection strings.
+fn error_type(error: &anyhow::Error) -> &'static str {
+    if error.is::<sqlx::Error>() {
+        "sqlx::Error"
+    } else if error.is::<sqlx::migrate::MigrateError>() {
+        "sqlx::migrate::MigrateError"
+    } else if error.is::<std::io::Error>() {
+        "std::io::Error"
+    } else {
+        "anyhow::Error"
+    }
+}

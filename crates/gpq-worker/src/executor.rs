@@ -32,6 +32,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::artifacts::LocalArtifactStore;
 use crate::backend::{Backend, ExecutionEvent, ExecutionRequest};
@@ -91,8 +92,16 @@ struct InputArtifact {
 }
 
 pub async fn execute(ctx: ExecutionContext) {
+    let span = gpq_telemetry::span!("gpq.worker.attempt");
+    Box::pin(execute_attempt(ctx, span.clone()))
+        .instrument(span)
+        .await;
+}
+
+async fn execute_attempt(ctx: ExecutionContext, span: tracing::Span) {
     let _cleanup = DirGuard(ctx.attempt_dir.clone());
     if let Err(error) = tokio::fs::create_dir_all(&ctx.attempt_dir).await {
+        gpq_telemetry::record_error(&span, FailureKind::Internal.as_str());
         report_failure(
             &ctx,
             FailureKind::Internal,
@@ -103,6 +112,7 @@ pub async fn execute(ctx: ExecutionContext) {
         return;
     }
     if let Err(error) = tokio::fs::create_dir_all(ctx.attempt_dir.join("native-output")).await {
+        gpq_telemetry::record_error(&span, FailureKind::Internal.as_str());
         report_failure(
             &ctx,
             FailureKind::Internal,
@@ -119,7 +129,10 @@ pub async fn execute(ctx: ExecutionContext) {
             kind,
             message,
             retry_hint,
-        }) => report_failure(&ctx, kind, message, retry_hint).await,
+        }) => {
+            gpq_telemetry::record_error(&span, kind.as_str());
+            report_failure(&ctx, kind, message, retry_hint).await;
+        }
     }
 }
 
@@ -136,7 +149,8 @@ async fn run(ctx: &ExecutionContext) -> Result<ExecutionOutcome, Stop> {
             retry_hint: false,
         });
     }
-    let input_artifacts = fetch_inputs(ctx).await?;
+    let span = gpq_telemetry::span!("gpq.worker.fetch_inputs", count = ctx.lease.inputs.len());
+    let input_artifacts = gpq_telemetry::in_span(span, fetch_inputs(ctx), stop_type).await?;
     let inputs = input_artifacts
         .iter()
         .map(|(artifact_id, input)| (*artifact_id, input.path.clone()))
@@ -180,7 +194,9 @@ async fn run(ctx: &ExecutionContext) -> Result<ExecutionOutcome, Stop> {
     )
     .await;
 
-    let native_outputs = run_backend(ctx, request, timeout).await?;
+    let span = gpq_telemetry::span!("gpq.worker.inference");
+    let native_outputs =
+        gpq_telemetry::in_span(span, run_backend(ctx, request, timeout), stop_type).await?;
     if native_outputs.len() != 1 {
         return Err(Stop::Failed {
             kind: FailureKind::BackendCrashed,
@@ -206,17 +222,25 @@ async fn run(ctx: &ExecutionContext) -> Result<ExecutionOutcome, Stop> {
             message,
             retry_hint: kind.is_retryable(),
         })?;
-    let published =
-        publish_output(ctx, &output.path, manifest)
-            .await
-            .map_err(|(kind, message)| Stop::Failed {
-                kind,
-                message,
-                retry_hint: kind.is_retryable(),
-            })?;
+    let span = gpq_telemetry::span!("gpq.worker.publish_output");
+    let publish = publish_output(ctx, &output.path, manifest);
+    let published = gpq_telemetry::in_span(span, publish, |(kind, _)| kind.as_str())
+        .await
+        .map_err(|(kind, message)| Stop::Failed {
+            kind,
+            message,
+            retry_hint: kind.is_retryable(),
+        })?;
     Ok(ExecutionOutcome {
         outputs: vec![published],
     })
+}
+
+fn stop_type(stop: &Stop) -> &'static str {
+    match stop {
+        Stop::Cancelled => "cancelled",
+        Stop::Failed { kind, .. } => kind.as_str(),
+    }
 }
 
 async fn run_backend(

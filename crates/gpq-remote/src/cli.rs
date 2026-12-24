@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use gpq_domain::{TenantId, WorkerId};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use uuid::Uuid;
 
 use crate::artifacts::ArtifactService;
@@ -129,17 +130,56 @@ enum WorkerCommand {
 /// environment configuration is missing, the database is unreachable, or
 /// the underlying Tenant/Worker/credential operation fails.
 pub async fn run_cli(args: Vec<OsString>) -> anyhow::Result<()> {
+    let parsed = Cli::try_parse_from(args);
+    // Exporting adds log lines (export failures, connection traces). Keep them
+    // out of the stdout of one-shot commands, which scripts capture.
+    let is_serve = matches!(&parsed, Ok(cli) if matches!(cli.command, Command::Serve));
+    let logs = if gpq_telemetry::export_enabled() && !is_serve {
+        BoxMakeWriter::new(std::io::stderr)
+    } else {
+        BoxMakeWriter::new(std::io::stdout)
+    };
     let _telemetry =
-        crate::telemetry::init("gpq-remote").context("failed to initialize telemetry")?;
-    let cli = match Cli::try_parse_from(args) {
+        gpq_telemetry::init("gpq-remote", logs).context("failed to initialize telemetry")?;
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(err) => err.exit(),
     };
-    match cli.command {
-        Command::Migrate => run_migrate().await,
-        Command::Serve => run_serve().await,
-        Command::Tenant { command } => run_tenant(command).await,
-        Command::Worker { command } => run_worker(command).await,
+    let span = match &cli.command {
+        Command::Migrate => gpq_telemetry::span!("gpq.remote.migrate"),
+        // Long-running: its requests and lease assignments have their own spans.
+        Command::Serve => return run_serve().await,
+        Command::Tenant { command } => tenant_span(command),
+        Command::Worker { command } => match command {
+            WorkerCommand::List { .. } => gpq_telemetry::span!("gpq.remote.worker.list"),
+            WorkerCommand::Revoke { .. } => gpq_telemetry::span!("gpq.remote.worker.revoke"),
+        },
+    };
+    let work = async {
+        match cli.command {
+            Command::Migrate => run_migrate().await,
+            Command::Serve => run_serve().await,
+            Command::Tenant { command } => run_tenant(command).await,
+            Command::Worker { command } => run_worker(command).await,
+        }
+    };
+    gpq_telemetry::in_span(span, Box::pin(work), crate::error_type).await
+}
+
+fn tenant_span(command: &TenantCommand) -> tracing::Span {
+    match command {
+        TenantCommand::Create { .. } => gpq_telemetry::span!("gpq.remote.tenant.create"),
+        TenantCommand::List => gpq_telemetry::span!("gpq.remote.tenant.list"),
+        TenantCommand::Delete { .. } => gpq_telemetry::span!("gpq.remote.tenant.delete"),
+        TenantCommand::Key { command } => match command {
+            TenantKeyCommand::Rotate { .. } => {
+                gpq_telemetry::span!("gpq.remote.tenant.key.rotate")
+            }
+            TenantKeyCommand::Revoke { .. } => {
+                gpq_telemetry::span!("gpq.remote.tenant.key.revoke")
+            }
+            TenantKeyCommand::List { .. } => gpq_telemetry::span!("gpq.remote.tenant.key.list"),
+        },
     }
 }
 

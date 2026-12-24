@@ -107,9 +107,38 @@ enum ServiceCommand {
 /// # Errors
 /// Returns an error if the selected command fails.
 pub async fn run_cli(args: Vec<OsString>) -> anyhow::Result<()> {
-    init_tracing();
+    let _telemetry = gpq_telemetry::init("gpq-worker", std::io::stderr)
+        .context("failed to initialize telemetry")?;
     let cli = Cli::try_parse_from(args).unwrap_or_else(|err| err.exit());
-    dispatch(cli.command).await
+    let span = match &cli.command {
+        // Long-running: its Attempts and deliveries have their own spans.
+        Command::Run(_) => return dispatch(cli.command).await,
+        Command::Enroll(_) => gpq_telemetry::span!("gpq.worker.enroll"),
+        Command::Diagnose(_) => gpq_telemetry::span!("gpq.worker.diagnose"),
+        Command::Service(command) => service_span(command),
+    };
+    gpq_telemetry::in_span(span, dispatch(cli.command), error_type).await
+}
+
+fn service_span(command: &ServiceCommand) -> tracing::Span {
+    match command {
+        ServiceCommand::Install(_) => gpq_telemetry::span!("gpq.worker.service.install"),
+        ServiceCommand::Uninstall(_) => gpq_telemetry::span!("gpq.worker.service.uninstall"),
+        ServiceCommand::Start => gpq_telemetry::span!("gpq.worker.service.start"),
+        ServiceCommand::Stop => gpq_telemetry::span!("gpq.worker.service.stop"),
+    }
+}
+
+/// The type name of the root cause, for telemetry. The message is never used
+/// because it can quote paths, URLs, or credentials.
+fn error_type(error: &anyhow::Error) -> &'static str {
+    if error.is::<connectrpc::ConnectError>() {
+        "connectrpc::ConnectError"
+    } else if error.is::<std::io::Error>() {
+        "std::io::Error"
+    } else {
+        "anyhow::Error"
+    }
 }
 
 async fn dispatch(command: Command) -> anyhow::Result<()> {
@@ -119,15 +148,6 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::Diagnose(args) => diagnose_cmd(&args.config).await,
         Command::Service(cmd) => service_cmd(cmd).await,
     }
-}
-
-fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
 }
 
 /// Enrolls this Worker with Remote using a Tenant Master Key read from

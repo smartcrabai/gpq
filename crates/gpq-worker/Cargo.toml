@@ -28,6 +28,7 @@ futures.workspace = true
 gpq-domain.workspace = true
 gpq-inference.workspace = true
 gpq-proto.workspace = true
+gpq-telemetry.workspace = true
 http.workspace = true
 rand.workspace = true
 reqwest.workspace = true

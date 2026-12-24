@@ -20,6 +20,8 @@
 
 #[path = "safety/native_dispatch_safety.rs"]
 mod native_dispatch_safety;
+#[path = "safety/queue_settlement_safety.rs"]
+mod queue_settlement_safety;
 mod support;
 
 use std::collections::BTreeSet;

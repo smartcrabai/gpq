@@ -135,6 +135,63 @@ jobs:
         shell: bash
         run: cargo test -p gpq --test ${{ matrix.suite }}
 
+  # Replays random traces of the queue model against the real database functions.
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/gpq/spec/package-lock.json
+
+      - name: Install Quint
+        shell: bash
+        run: npm --prefix crates/gpq/spec ci
+
+      - name: Type-check the queue model
+        shell: bash
+        run: npm --prefix crates/gpq/spec run typecheck
+
+      - name: Run the model's scenarios
+        shell: bash
+        run: npm --prefix crates/gpq/spec test
+
+      - name: Simulate the queue model
+        shell: bash
+        run: |
+          npm --prefix crates/gpq/spec run run
+          npm --prefix crates/gpq/spec run run:replay
+
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "35.1"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install native build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libvulkan-dev glslc
+          bash scripts/install-spirv-headers.sh "$RUNNER_TEMP/spirv-headers"
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: gpq-ci
+          add-job-id-key: false
+
+      - name: Replay model traces against PostgreSQL
+        shell: bash
+        run: npm --prefix crates/gpq/spec run mbt
+
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 20

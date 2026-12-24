@@ -304,6 +304,15 @@ cargo build --workspace --bins
 cargo test -p gpq --test postgres --test e2e --test lifecycle --test objectstore
 ```
 
+The queue core (Generations, Attempts, leases, and Slots) also has a [Quint](https://quint.sh) model in [`crates/gpq/spec/queue.qnt`](crates/gpq/spec/queue.qnt). `queue_mbt` replays its random traces against the database functions and compares the rows after every step, so change the model together with those functions. It needs Node.js:
+
+```sh
+npm --prefix crates/gpq/spec ci
+npm --prefix crates/gpq/spec test
+npm --prefix crates/gpq/spec run run:replay
+npm --prefix crates/gpq/spec run mbt
+```
+
 When the test process and Docker daemon run on different hosts, set `TESTCONTAINERS_HOST_OVERRIDE` to the reachable daemon-host address; guest loopback does not reach host-published ports. Native Unicode PNG/WebM output regression needs no model assets: configure the native CMake project with `GPQ_BUILD_MEDIA_TESTS=ON`, build `gpq_media_output_paths_test`, and run CTest in that build directory.
 
 ## Project layout

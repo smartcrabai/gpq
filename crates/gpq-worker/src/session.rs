@@ -510,15 +510,10 @@ async fn accept_lease(lease: LeaseAssignment, ctx: &SessionCtx) {
         .and_then(|timestamp| DateTime::<Utc>::try_from(timestamp).ok())
         .unwrap_or_else(|| Utc::now() + lease_ttl_chrono());
     let cancel = CancellationToken::new();
-    if let Ok(mut guard) = ctx.live.lock() {
-        guard.insert(
-            attempt_id,
-            LiveAttempt {
-                cancel: cancel.clone(),
-                lease_expires_at: expires_at,
-            },
-        );
-    }
+    let live_attempt = LiveAttempt {
+        cancel: cancel.clone(),
+        lease_expires_at: expires_at,
+    };
 
     let attempt_dir = ctx
         .config
@@ -540,11 +535,45 @@ async fn accept_lease(lease: LeaseAssignment, ctx: &SessionCtx) {
         attempt_dir,
         cancel,
     };
-    let live = ctx.live.clone();
-    executor::execute(exec_ctx).await;
-    if let Ok(mut guard) = live.lock() {
-        guard.remove(&attempt_id);
+    while_live(
+        &ctx.live,
+        attempt_id,
+        live_attempt,
+        executor::execute(exec_ctx),
+    )
+    .await;
+}
+
+/// Removes an Attempt from the live table when dropped. Dropping matters: a
+/// lost connection aborts the session's executions wherever they are, and an
+/// entry left behind would be heartbeated by every later session, so that
+/// Remote never retries an Attempt nobody executes (ADR 0003).
+struct LiveEntry<'a> {
+    live: &'a LiveAttempts,
+    attempt_id: AttemptId,
+}
+
+impl Drop for LiveEntry<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.live.lock() {
+            guard.remove(&self.attempt_id);
+        }
     }
+}
+
+/// Runs `work` with `attempt_id` registered as live, until it finishes or is
+/// aborted.
+async fn while_live(
+    live: &LiveAttempts,
+    attempt_id: AttemptId,
+    attempt: LiveAttempt,
+    work: impl Future<Output = ()>,
+) {
+    if let Ok(mut guard) = live.lock() {
+        guard.insert(attempt_id, attempt);
+    }
+    let _entry = LiveEntry { live, attempt_id };
+    work.await;
 }
 
 async fn reject_lease(ctx: &SessionCtx, attempt_id: &str, kind: FailureKind, message: String) {
@@ -870,6 +899,30 @@ mod tests {
         let now = Utc::now();
         let leases = HashMap::from([(AttemptId::new(), now + chrono::Duration::seconds(1))]);
         assert_eq!(expired_attempt_ids(&leases, now), Vec::new());
+    }
+
+    /// A dropped connection drops the session's `JoinSet`, which aborts its executions. Heartbeats of
+    /// the next session must not keep the leases of those Attempts alive (ADR 0003).
+    #[tokio::test]
+    async fn aborted_execution_is_no_longer_heartbeated() {
+        let live = LiveAttempts::default();
+        let attempt_id = AttemptId::new();
+        let mut attempt_tasks = JoinSet::new();
+        attempt_tasks.spawn({
+            let live = live.clone();
+            async move {
+                let attempt = LiveAttempt {
+                    cancel: CancellationToken::new(),
+                    lease_expires_at: Utc::now() + lease_ttl_chrono(),
+                };
+                while_live(&live, attempt_id, attempt, std::future::pending()).await;
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(live_attempt_ids(&live), [attempt_id]);
+
+        attempt_tasks.shutdown().await;
+        assert_eq!(live_attempt_ids(&live), []);
     }
 
     #[test]

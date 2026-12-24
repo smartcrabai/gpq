@@ -36,7 +36,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 use crate::admission::{AdmissionError, AdmissionRequest, AdmissionTarget};
 use crate::db::artifacts::ArtifactRow;
-use crate::db::generations::GenerationRow;
+use crate::db::generations::{CancelOutcome, GenerationRow};
 use crate::events::GenerationEvent;
 use crate::state::AppState;
 
@@ -531,20 +531,16 @@ impl GenerationService for GenerationApi {
             .begin_tenant(tenant_id)
             .await
             .map_err(internal)?;
-        let queued_cancelled =
-            crate::db::generations::cancel_queued(&mut conn, tenant_id, generation_id, now)
-                .await
-                .map_err(internal)?;
-        let deleted_inputs = if queued_cancelled {
+        let outcome = crate::db::generations::cancel(&mut conn, tenant_id, generation_id, now)
+            .await
+            .map_err(internal)?;
+        let deleted_inputs = if outcome == CancelOutcome::Cancelled {
             crate::db::artifacts::delete_inputs_for_generation(&mut conn, tenant_id, generation_id)
                 .await
                 .map_err(internal)?
         } else {
             Vec::new()
         };
-        crate::db::generations::request_cancel_running(&mut conn, tenant_id, generation_id, now)
-            .await
-            .map_err(internal)?;
         let Some(row) = crate::db::generations::get(&mut conn, tenant_id, generation_id)
             .await
             .map_err(internal)?

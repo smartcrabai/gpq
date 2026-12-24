@@ -487,12 +487,53 @@ pub async fn fail(
     Ok(result.rows_affected() == 1)
 }
 
+/// What a caller's cancellation did to a Generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// It was queued and is now terminal.
+    Cancelled,
+    /// It was running and now awaits the Worker's acknowledgement.
+    Cancelling,
+    /// It was already cancelling or terminal, or does not exist.
+    Unchanged,
+}
+
+/// Cancels a Generation from whatever state it is in (ADR 0003).
+///
+/// Locks the row before looking at its state. A failed Attempt can requeue a
+/// running Generation at any moment, and without the lock that could happen
+/// between the check for a queued and the check for a running one, which would
+/// miss both.
+///
+/// # Errors
+///
+/// Returns [`sqlx::Error`] if the lock or the update fails.
+pub async fn cancel(
+    conn: &mut PgConnection,
+    tenant_id: TenantId,
+    id: GenerationId,
+    now: DateTime<Utc>,
+) -> sqlx::Result<CancelOutcome> {
+    sqlx::query("SELECT 1 FROM generations WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE")
+        .bind(tenant_id.as_uuid())
+        .bind(id.as_uuid())
+        .execute(&mut *conn)
+        .await?;
+    if cancel_queued(conn, tenant_id, id, now).await? {
+        return Ok(CancelOutcome::Cancelled);
+    }
+    if request_cancel_running(conn, tenant_id, id, now).await? {
+        return Ok(CancelOutcome::Cancelling);
+    }
+    Ok(CancelOutcome::Unchanged)
+}
+
 /// `Queued -> Cancelled`: queued cancellation terminates immediately (ADR 0003).
 ///
 /// # Errors
 ///
 /// Returns [`sqlx::Error`] if the update fails.
-pub async fn cancel_queued(
+async fn cancel_queued(
     conn: &mut PgConnection,
     tenant_id: TenantId,
     id: GenerationId,
@@ -516,7 +557,7 @@ pub async fn cancel_queued(
 /// # Errors
 ///
 /// Returns [`sqlx::Error`] if the update fails.
-pub async fn request_cancel_running(
+async fn request_cancel_running(
     conn: &mut PgConnection,
     tenant_id: TenantId,
     id: GenerationId,

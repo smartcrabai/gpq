@@ -417,8 +417,12 @@ async fn finish_and_decide(
         return Ok(None);
     }
 
+    // Locked, because the decision below must not race a cancellation: one that
+    // committed after this read would turn the requeue into a no-op and leave a
+    // `Cancelling` Generation without any Attempt that could end it.
     let (attempt_count, generation_state): (i32, String) = sqlx::query_as(
-        "SELECT attempt_count, state FROM generations WHERE tenant_id = $1 AND id = $2",
+        "SELECT attempt_count, state FROM generations WHERE tenant_id = $1 AND id = $2 \
+         FOR NO KEY UPDATE",
     )
     .bind(tenant_id.as_uuid())
     .bind(generation_id.as_uuid())
@@ -647,11 +651,11 @@ pub async fn reject_lease(
     Ok(Some(generation_id))
 }
 
-/// Terminal compare-and-set for a Worker's `CancelAcknowledged`: the Attempt
-/// settles `Cancelled` (if still live) and the Generation settles `Cancelled`
-/// (ADR 0003). Cancellation acknowledgement races result commitment through
-/// this same kind of compare-and-set. `None` means the Attempt is not owned
-/// by the named Worker or its Generation is not `Cancelling`; neither row or
+/// Terminal compare-and-set for a Worker's `CancelAcknowledged`: the live
+/// Attempt and its Generation settle `Cancelled` (ADR 0003). Cancellation
+/// acknowledgement races result commitment through this same kind of
+/// compare-and-set. `None` means the Attempt is not owned by the named Worker,
+/// is already settled, or its Generation is not `Cancelling`; neither row or
 /// slot is then changed.
 ///
 /// # Errors
@@ -669,10 +673,9 @@ pub async fn acknowledge_cancel(
     #[derive(sqlx::FromRow)]
     struct Lock {
         generation_id: Uuid,
-        state: String,
     }
     let Some(lock) = sqlx::query_as::<_, Lock>(
-        "SELECT generation_id, state FROM attempts \
+        "SELECT generation_id FROM attempts \
          WHERE tenant_id = $1 AND id = $2 AND worker_id = $3 FOR UPDATE",
     )
     .bind(tenant_id.as_uuid())
@@ -696,32 +699,29 @@ pub async fn acknowledge_cancel(
         return Ok(None);
     }
 
-    if let Ok(state) = lock.state.parse::<AttemptState>()
-        && state.is_live()
-    {
-        let pool_id: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE attempts SET state = 'cancelled', finished_at = $4, failure_kind = NULL, \
-                failure_message = '', worker_retry_hint = false \
-             WHERE tenant_id = $1 AND id = $2 AND worker_id = $3 \
-                AND state IN ('leased', 'running') \
-                AND EXISTS (SELECT 1 FROM generations g \
-                    WHERE g.tenant_id = $1 AND g.id = $5 AND g.state = 'cancelling') \
-             RETURNING pool_id",
-        )
-        .bind(tenant_id.as_uuid())
-        .bind(attempt_id.as_uuid())
-        .bind(worker_id.as_uuid())
-        .bind(now)
-        .bind(generation_id.as_uuid())
-        .fetch_optional(&mut *conn)
-        .await?;
-        if let Some(pool_id) = pool_id {
-            crate::db::workers::release_slot(conn, tenant_id, DevicePoolId::from_uuid(pool_id))
-                .await?;
-        } else {
-            return Ok(None);
-        }
-    }
+    let pool_id: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE attempts SET state = 'cancelled', finished_at = $4, failure_kind = NULL, \
+            failure_message = '', worker_retry_hint = false \
+         WHERE tenant_id = $1 AND id = $2 AND worker_id = $3 \
+            AND state IN ('leased', 'running') \
+            AND EXISTS (SELECT 1 FROM generations g \
+                WHERE g.tenant_id = $1 AND g.id = $5 AND g.state = 'cancelling') \
+         RETURNING pool_id",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(attempt_id.as_uuid())
+    .bind(worker_id.as_uuid())
+    .bind(now)
+    .bind(generation_id.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    // Workers also acknowledge the `CancelRequest` of an Attempt whose lease
+    // expired. Its Generation may be cancelling on another Worker by now, and
+    // only the Attempt that holds the lease ends that.
+    let Some(pool_id) = pool_id else {
+        return Ok(None);
+    };
+    crate::db::workers::release_slot(conn, tenant_id, DevicePoolId::from_uuid(pool_id)).await?;
     let settled =
         crate::db::generations::finish_cancelled(conn, tenant_id, generation_id, now).await?;
     Ok(settled.then_some(generation_id))

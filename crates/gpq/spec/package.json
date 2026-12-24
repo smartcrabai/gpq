@@ -1,0 +1,14 @@
+{
+  "name": "gpq-formal-spec",
+  "private": true,
+  "scripts": {
+    "typecheck": "quint typecheck queue.qnt",
+    "test": "quint test queue.qnt --seed=62",
+    "run": "quint run queue.qnt --invariant=safety --max-steps=25 --max-samples=5000 --seed=62",
+    "run:replay": "quint run queue.qnt --step=replayStep --invariant=safety --max-steps=35 --max-samples=5000 --seed=62",
+    "mbt": "cargo test -p gpq --test queue_mbt -- --ignored --nocapture"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.1"
+  }
+}

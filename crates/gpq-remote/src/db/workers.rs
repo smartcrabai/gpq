@@ -422,8 +422,11 @@ pub struct PoolUpsert {
 /// Replaces `worker_id`'s Device Pools and their pool-Model rows with the
 /// freshly advertised set.
 ///
-/// Pools no longer advertised are deleted (cascading to their `pool_models`
-/// rows); Pools that remain keep their surrogate id. Advertised Models not
+/// Pools no longer advertised lose their `pool_models` rows and every free Slot.
+/// They are deleted only if no Attempt ever ran on them: deleting one would
+/// cascade to its Attempts, which hold the history of finished Generations and
+/// the only trace of running ones that the expiry sweep can find. Pools that
+/// remain, or return, keep their surrogate id. Advertised Models not
 /// previously tracked for a Pool are added; Models no longer advertised are
 /// removed. Pool-Model rows carry no failure state: a runtime OOM is scoped to
 /// the Generation that hit it (ADR 0003), so re-advertising never resurrects or
@@ -437,6 +440,9 @@ pub struct PoolUpsert {
 /// is Remote-owned and `free_slots` is a generated column
 /// (`total_slots - claimed_slots`, migration `0004`); only `total_slots`
 /// and the genuinely Worker-owned descriptive fields are refreshed here. A
+/// Worker whose native child died advertises fewer Slots than Remote has
+/// claimed; `total_slots` then keeps covering the claims, which leaves no free
+/// Slot, until the Attempts settle and the next report arrives. A
 /// Worker that disappears mid-lease leaks its claim only until the
 /// lease-expiry sweep (`expiry.rs`) fails the stranded Attempt and calls
 /// [`release_slot`].
@@ -455,12 +461,32 @@ pub async fn upsert_pools(
     pools: &[PoolUpsert],
 ) -> sqlx::Result<()> {
     let pool_keys: Vec<&str> = pools.iter().map(|pool| pool.pool_key.as_str()).collect();
-    sqlx::query(
-        "DELETE FROM device_pools WHERE tenant_id = $1 AND worker_id = $2 AND NOT (pool_key = ANY($3))",
+    // The update also locks the rows, so that no Slot can be claimed between
+    // here and the check for Attempts below.
+    let retired: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE device_pools SET ready = false, \
+            unready_reason = 'no longer advertised by its worker', \
+            total_slots = claimed_slots, updated_at = now() \
+         WHERE tenant_id = $1 AND worker_id = $2 AND NOT (pool_key = ANY($3)) \
+         RETURNING id",
     )
     .bind(tenant_id.as_uuid())
     .bind(worker_id.as_uuid())
     .bind(&pool_keys)
+    .fetch_all(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM pool_models WHERE tenant_id = $1 AND pool_id = ANY($2)")
+        .bind(tenant_id.as_uuid())
+        .bind(&retired)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "DELETE FROM device_pools dp WHERE dp.tenant_id = $1 AND dp.id = ANY($2) \
+            AND NOT EXISTS (SELECT 1 FROM attempts a \
+                WHERE a.tenant_id = dp.tenant_id AND a.pool_id = dp.id)",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(&retired)
     .execute(&mut *conn)
     .await?;
 
@@ -484,7 +510,7 @@ pub async fn upsert_pools(
                 backend_version = excluded.backend_version, \
                 ready = excluded.ready, \
                 unready_reason = excluded.unready_reason, \
-                total_slots = excluded.total_slots, \
+                total_slots = GREATEST(excluded.total_slots, device_pools.claimed_slots), \
                 resident_model_sha256 = excluded.resident_model_sha256, \
                 accelerator_memory_bytes = excluded.accelerator_memory_bytes, \
                 shape_limits = excluded.shape_limits, \

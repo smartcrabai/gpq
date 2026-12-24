@@ -331,7 +331,9 @@ async fn assign(
     assignment: &SlotAssignment<'_>,
     now: DateTime<Utc>,
 ) {
-    if let Err(error) = try_assign(state, tenant, assignment, now).await {
+    let work = Box::pin(try_assign(state, tenant, assignment, now));
+    let span = gpq_telemetry::span!("gpq.scheduler.assign_lease");
+    if let Err(error) = gpq_telemetry::in_span(span, work, crate::error_type).await {
         tracing::warn!(
             %tenant, generation = %assignment.candidate.generation_id, %error,
             "failed to assign a lease"

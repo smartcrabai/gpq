@@ -34,6 +34,7 @@ use rand::{Rng, RngExt};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::artifacts::LocalArtifactStore;
 use crate::config::WorkerConfig;
@@ -417,7 +418,8 @@ fn handle_remote_message(
         remote_message::Message::Cancel(cancel) => cancel_attempt(&ctx.live, &cancel),
         remote_message::Message::Deliver(deliver) => {
             let ctx = ctx.clone();
-            tokio::spawn(async move { deliver_artifact(*deliver, &ctx).await });
+            let span = gpq_telemetry::span!("gpq.worker.deliver_artifact");
+            tokio::spawn(async move { deliver_artifact(*deliver, &ctx).await }.instrument(span));
         }
         remote_message::Message::Discard(discard) => {
             let artifacts = ctx.artifacts.clone();
@@ -577,6 +579,10 @@ async fn while_live(
 }
 
 async fn reject_lease(ctx: &SessionCtx, attempt_id: &str, kind: FailureKind, message: String) {
+    gpq_telemetry::record_error(
+        &gpq_telemetry::span!("gpq.worker.reject_lease"),
+        kind.as_str(),
+    );
     tracing::warn!(attempt_id, %kind, detail = %message, "rejecting lease before execution");
     let failure = executor::to_proto_failure(kind, message, false);
     let rejected = LeaseRejected {
@@ -628,6 +634,7 @@ async fn deliver_artifact(request: DeliverRequest, ctx: &SessionCtx) {
     {
         Ok(reader) => reader,
         Err(err) => {
+            gpq_telemetry::record_error(&tracing::Span::current(), "artifact_read_error");
             tracing::warn!(error = %err, artifact_id = %request.artifact_id, "cannot open local artifact for delivery");
             return;
         }
@@ -657,12 +664,14 @@ async fn deliver_artifact(request: DeliverRequest, ctx: &SessionCtx) {
             }
             Ok(None) => break,
             Err(err) => {
+                gpq_telemetry::record_error(&tracing::Span::current(), "artifact_read_error");
                 tracing::warn!(error = %err, artifact_id = %request.artifact_id, "failed reading local artifact for delivery");
                 return;
             }
         }
     }
     if let Err(err) = ctx.transfer.deliver_artifact(stream_iter(requests)).await {
+        gpq_telemetry::record_error(&tracing::Span::current(), "connectrpc::ConnectError");
         tracing::warn!(error = %err, artifact_id = %request.artifact_id, "delivering local artifact to remote failed");
     }
 }

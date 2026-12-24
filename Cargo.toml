@@ -5,6 +5,7 @@ members = [
   "crates/gpq-inference",
   "crates/gpq-proto",
   "crates/gpq-remote",
+  "crates/gpq-telemetry",
   "crates/gpq-worker",
 ]
 resolver = "3"
@@ -52,6 +53,7 @@ gpq-domain = { path = "crates/gpq-domain" }
 gpq-inference = { path = "crates/gpq-inference" }
 gpq-proto = { path = "crates/gpq-proto" }
 gpq-remote = { path = "crates/gpq-remote" }
+gpq-telemetry = { path = "crates/gpq-telemetry" }
 gpq-worker = { path = "crates/gpq-worker" }
 hex = "0.4.3"
 hmac = "0.13.0"

@@ -2070,13 +2070,11 @@ dependencies = [
  "futures",
  "gpq-domain",
  "gpq-proto",
+ "gpq-telemetry",
  "hex",
  "hmac",
  "http",
  "ipnet",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
  "percent-encoding",
  "rand 0.10.5",
  "reqwest",
@@ -2090,10 +2088,22 @@ dependencies = [
  "tokio-util",
  "tower-http 0.7.1",
  "tracing",
- "tracing-opentelemetry",
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "gpq-telemetry"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2111,6 +2121,7 @@ dependencies = [
  "gpq-domain",
  "gpq-inference",
  "gpq-proto",
+ "gpq-telemetry",
  "http",
  "keyring",
  "libc",

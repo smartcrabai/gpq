@@ -124,6 +124,20 @@ target/release/gpq remote serve
 
 Readiness requires PostgreSQL; it does not require S3. The Tenant console at `/console` reads and updates queue age/capacity, Artifact limits, execution-timeout ceiling, and default priority through `TenantService`. Tenant and Worker lifecycle administration remains local.
 
+## OpenTelemetry
+
+`gpq remote` and `gpq worker` export spans over OTLP/gRPC only when an endpoint is set:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT='http://collector:4317'
+# Optional: authentication headers and the service name
+# (defaults: gpq-remote and gpq-worker).
+export OTEL_EXPORTER_OTLP_HEADERS='...'
+export OTEL_SERVICE_NAME='...'
+```
+
+Spans carry operation names, route templates, methods, status codes, counts, and error type names. They never carry log messages, URLs, headers, bodies, or identifiers. Exit waits at most two seconds to flush. When export is enabled, one-shot `gpq remote` commands write their logs to stderr. The `gpq infer` child exports nothing; the Worker's span around inference covers it.
+
 ## Tenant administration
 
 Run local administration as a login granted `gpq_admin`, with the shared Remote configuration environment set:
@@ -322,6 +336,7 @@ crates/gpq          Single executable and role dispatch
 crates/gpq-domain   Domain types, state transitions, and scheduling
 crates/gpq-proto    Generated protocol bindings
 crates/gpq-remote   Coordinator APIs, scheduler, PostgreSQL, and migrations
+crates/gpq-telemetry Logging and OpenTelemetry span export
 crates/gpq-worker   Worker session, config, process supervision, and native child
 crates/gpq-inference Native inference bridge and media encoders
 proto/gpq           Native public and Worker protocol schemas
